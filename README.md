@@ -12,3 +12,8 @@ Download standalone `HPToy.Win.exe` (no separate .NET runtime needed) from [Rele
 - **PEQ Bypass & Filter UI**: Fixed bypass sync, initial band selection, and `NaN` slider errors.
 - **Shift + 1 dB Volume Step**: Hold `Shift` while dragging or pressing arrow keys to adjust volume in `1.0 dB` steps.
 - **English Status Messages**: Translated device scan and connection logs into English.
+
+## Presets & Usage Notes / プリセット仕様とご注意
+- **Official Presets (`Presets` folder)**: Place `.tpr` files in a `Presets` folder next to `HPToy.Win.exe` to load them as read-only official presets.
+- **User Presets (`%AppData%`)**: Saved and editable user presets (`.tpr`) are stored in `%AppData%\HPToy\PresetList\`.
+- **First-Time Sync**: If the device retains legacy DSP settings on first connection, select `No processing` once to reset and sync the state.
