@@ -383,33 +383,13 @@ public sealed class Filters : IHiFiToyObject, ICloneable
     }
 
     public bool IsPEQEnabled()
-    {
+     {
         var biquads = GetBiquads(BIQUAD_PARAMETRIC);
         biquads.AddRange(GetBiquads(BIQUAD_ALLPASS));
-        if (biquads.Count == 0) return false;
 
-        var result = true;
-        foreach (var b in biquads)
-        {
-            if (!b.IsEnabled())
-            {
-                result = false;
-                break;
-            }
-        }
-
-        if (!result)
-        {
-            foreach (var b in biquads)
-            {
-                if (b.IsEnabled())
-                {
-                    b.SetEnabled(false);
-                    b.SendToPeripheral(true);
-                }
-            }
-        }
-        return result;
+        // 1つでも有効なPEQバンドがあれば「PEQ有効（Bypassではない）」と判定する
+        // （他バンドを強制的に false に書き換える破壊的処理は削除）
+        return biquads.Count == 0 || biquads.Any(b => b.IsEnabled());
     }
 
     public void SetPEQEnabled(bool enabled)

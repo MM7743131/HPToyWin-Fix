@@ -101,8 +101,18 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
     }
 
     public List<HiFiToyDataBuf> GetDataBufs()
-    {
-        var data = _params.GetBinary();
+     {
+        byte[] data;
+        if (_enabled)
+        {
+            data = _params.GetBinary();
+        }
+        else
+        {
+            var offParam = new BiquadParam();
+            offParam.SetTypeValue(BiquadParam.Type.BIQUAD_OFF);
+            data = offParam.GetBinary();
+        }
 
         if (_address1 != 0)
         {
@@ -160,6 +170,7 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
         xmlData.AddXmlElement("B2", _params.GetB2());
         xmlData.AddXmlElement("A1", _params.GetA1());
         xmlData.AddXmlElement("A2", _params.GetA2());
+        xmlData.AddXmlElement("Enabled", _enabled);   // ★ この1行だけを戻す
 
         var biquadXmlData = new XmlData();
         var attrib = new Dictionary<string, string>
@@ -175,6 +186,7 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
     {
         string? elementName = null;
         var count = 0;
+         _enabled = true;   // ★ この1行を追加（既存のEnabledタグ無しプリセット互換のためデフォルトtrue）
         float b0 = 1.0f, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
 
         do
@@ -201,6 +213,11 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                     _hiddenGui = byte.Parse(elementValue, CultureInfo.InvariantCulture) == 1;
                     count++;
                 }
+                if (elementName.Equals("Enabled", StringComparison.Ordinal))
+                {
+                    _enabled = byte.Parse(elementValue, CultureInfo.InvariantCulture) == 1;
+                }
+                               
                 if (elementName.Equals("Order", StringComparison.Ordinal))
                 {
                     _params.SetOrderValue(byte.Parse(elementValue, CultureInfo.InvariantCulture));

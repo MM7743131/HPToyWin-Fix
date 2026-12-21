@@ -248,5 +248,7 @@ public sealed class BassTrebleChannel : ICloneable
     private static sbyte SignedDb(byte db) => unchecked((sbyte)db);
     private static byte ToDbByte(sbyte db) => unchecked((byte)db);
     private static byte ParseSignedDb(string value) =>
-        unchecked((byte)sbyte.Parse(value, CultureInfo.InvariantCulture));
+        value.StartsWith('-')
+            ? unchecked((byte)sbyte.Parse(value, CultureInfo.InvariantCulture))
+            : byte.Parse(value, CultureInfo.InvariantCulture);
 }
