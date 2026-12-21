@@ -66,7 +66,7 @@ public partial class DeviceDiscoveryDialog : Window
     {
         if (DeviceList.SelectedItem is not DeviceListItem item)
         {
-            StatusText.Text = "请先选中列表里的设备";
+            StatusText.Text = "Please select a device from the list first.";
             return;
         }
 
@@ -74,7 +74,7 @@ public partial class DeviceDiscoveryDialog : Window
         ScanBtn.IsEnabled = false;
         var logPath = BleClient.LogFilePath;
         try { File.WriteAllText(logPath, ""); } catch { }
-        SetStatus($"连接中… 日志: {logPath}");
+        SetStatus($"Connecting… Log: {logPath}");
 
         _scanner.Stop();
         await Task.Delay(500);
