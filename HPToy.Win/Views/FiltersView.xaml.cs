@@ -46,7 +46,7 @@ public partial class FiltersView : UserControl, ILocalizableView
         BiquadCombo.Items.Clear();
         for (var i = 0; i < 7; i++)
             BiquadCombo.Items.Add(UiText.BiquadN(i + 1));
-        if (biquadIdx >= 0 && biquadIdx < 7) BiquadCombo.SelectedIndex = biquadIdx;
+         BiquadCombo.SelectedIndex = (biquadIdx >= 0 && biquadIdx < 7) ? biquadIdx : 0;   // ★ 初回は 0 (1番目) を選択
 
         var typeIdx = TypeCombo.SelectedIndex;
         TypeCombo.Items.Clear();
@@ -58,16 +58,21 @@ public partial class FiltersView : UserControl, ILocalizableView
     }
 
     public void Refresh()
-    {
+      {
         _updating = true;
-        if (BiquadCombo.SelectedIndex < 0) BiquadCombo.SelectedIndex = 0;
-        var filters = HPToyAppService.Instance.Device.GetActivePreset().Filters;
-        PeqBypassCheck.IsChecked = !filters.IsPEQEnabled();
-        LoadBiquad(filters);
-        _updating = false;
+        try
+        {
+            var filters = HPToyAppService.Instance.Device.GetActivePreset().Filters;
+            PeqBypassCheck.IsChecked = !filters.IsPEQEnabled();
+            LoadBiquad(filters);
+        }
+        finally
+        {
+            _updating = false;
+        }
     }
 
-    private void LoadBiquad(Filters filters)
+     private void LoadBiquad(Filters filters)
     {
         var idx = (byte)BiquadCombo.SelectedIndex;
         filters.SetActiveBiquadIndex(idx);
@@ -76,13 +81,25 @@ public partial class FiltersView : UserControl, ILocalizableView
         var p = b.GetParams();
         var types = GetFilterTypes();
         EnabledCheck.IsChecked = b.IsEnabled();
-        TypeCombo.SelectedIndex = Array.FindIndex(types, t => t.Value == p.GetTypeValue());
-        FreqSlider.Value = p.GetFreq();
-        FreqLabel.Text = $"{p.GetFreq()} Hz";
-        QSlider.Value = p.GetQFac();
-        QLabel.Text = $"{p.GetQFac():F2}";
-        DbSlider.Value = p.GetDbVolume();
-        DbLabel.Text = $"{p.GetDbVolume():F1} dB";
+
+        var typeIdx = Array.FindIndex(types, t => t.Value == p.GetTypeValue());
+        if (typeIdx < 0)
+            typeIdx = Array.FindIndex(types, t => t.Value == BIQUAD_OFF);
+        TypeCombo.SelectedIndex = typeIdx;
+
+        var freq = p.GetFreq();
+        FreqSlider.Value = freq;
+        FreqLabel.Text = $"{freq} Hz";
+
+        var q = p.GetQFac();
+        if (float.IsNaN(q) || float.IsInfinity(q)) q = 1.41f;
+        QSlider.Value = q;
+        QLabel.Text = $"{q:F2}";
+
+        var db = p.GetDbVolume();
+        if (float.IsNaN(db) || float.IsInfinity(db)) db = 0.0f;
+        DbSlider.Value = db;
+        DbLabel.Text = $"{db:F1} dB";
     }
 
     private Biquad? ActiveBiquad() =>
@@ -99,6 +116,10 @@ public partial class FiltersView : UserControl, ILocalizableView
         if (_updating) return;
         var filters = HPToyAppService.Instance.Device.GetActivePreset().Filters;
         filters.SetPEQEnabled(PeqBypassCheck.IsChecked != true);
+        filters.SendToPeripheral(true);   // ★ 実機へ即時反映
+        _updating = true;
+        LoadBiquad(filters);
+        _updating = false;
     }
 
     private void Enabled_Changed(object sender, RoutedEventArgs e)

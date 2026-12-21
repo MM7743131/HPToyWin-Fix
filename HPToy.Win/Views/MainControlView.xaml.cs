@@ -22,6 +22,26 @@ public partial class MainControlView : UserControl, ILocalizableView
     _updating = false;
     HPToyAppService.Instance.DeviceChanged += Refresh;
     Loaded += (_, _) => { ApplyLanguage(); Refresh(); };
+
+    // Shift + 矢印キーで 1dB 単位の音量変更
+    VolumeSlider.PreviewKeyDown += (_, e) =>
+    {
+      if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) return;
+      int step = e.Key switch
+      {
+        Key.Right or Key.Up => 1,
+        Key.Left or Key.Down => -1,
+        _ => 0
+      };
+      if (step == 0) return;
+
+      e.Handled = true;
+      var vol = HPToyAppService.Instance.Device.GetActivePreset().GetVolume();
+      var targetDb = MathF.Round(vol.GetDb()) + step;
+      vol.SetDb(targetDb);
+      vol.SendToPeripheral(true);
+      Refresh();
+    };
   }
 
   public void ApplyLanguage()
@@ -53,6 +73,16 @@ public partial class MainControlView : UserControl, ILocalizableView
     if (_updating) return;
     var vol = HPToyAppService.Instance.Device.GetActivePreset().GetVolume();
     vol.SetDbPercent((float)(VolumeSlider.Value / 100.0));
+
+    // Shiftキー押下中のドラッグは 1dB 単位にスナップ
+    if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+    {
+      vol.SetDb(MathF.Round(vol.GetDb()));
+      _updating = true;
+      VolumeSlider.Value = vol.GetDbPercent() * 100.0;
+      _updating = false;
+    }
+
     VolumeLabel.Text = vol.GetInfo();
     vol.SendToPeripheral(false);
   }
