@@ -40,7 +40,7 @@ public sealed class BleScanner : IDisposable
         _ = PrepareScanEnvironmentAsync();
         StartAdvertisementWatcher();
         StartDeviceWatcher();
-        ScanStatus?.Invoke("正在扫描…");
+        ScanStatus?.Invoke("Scanning...");
     }
 
     private async Task PrepareScanEnvironmentAsync()
@@ -50,19 +50,19 @@ public sealed class BleScanner : IDisposable
             var adapter = await BluetoothAdapter.GetDefaultAsync();
             if (adapter == null)
             {
-                ScanStatus?.Invoke("未检测到蓝牙适配器。请在 Windows 设置中打开蓝牙。");
+                ScanStatus?.Invoke("No Bluetooth adapter detected. Please turn on Bluetooth in Windows Settings.");
                 return;
             }
 
             if (!adapter.IsLowEnergySupported)
             {
-                ScanStatus?.Invoke("本机蓝牙不支持 BLE。");
+                ScanStatus?.Invoke("Bluetooth Low Energy (BLE) is not supported on this device.");
                 return;
             }
         }
         catch (Exception ex)
         {
-            ScanStatus?.Invoke($"蓝牙检查失败: {ex.Message}");
+            ScanStatus?.Invoke($"Bluetooth check failed: {ex.Message}");
         }
 
         await EnumerateSavedDevicesAsync();
@@ -82,7 +82,7 @@ public sealed class BleScanner : IDisposable
         }
         catch (Exception ex)
         {
-            ScanStatus?.Invoke($"启动广播扫描失败: {ex.Message}");
+            ScanStatus?.Invoke($"Failed to start advertisement scan: {ex.Message}");
         }
     }
 
@@ -101,7 +101,7 @@ public sealed class BleScanner : IDisposable
         }
         catch (Exception ex)
         {
-            ScanStatus?.Invoke($"启动设备扫描失败: {ex.Message}");
+            ScanStatus?.Invoke($"Failed to start device scan: {ex.Message}");
         }
     }
 
@@ -135,7 +135,7 @@ public sealed class BleScanner : IDisposable
     {
         try
         {
-            var ble = await BluetoothLEDevice.FromIdAsync(deviceId);
+            using var ble = await BluetoothLEDevice.FromIdAsync(deviceId);
             if (ble == null)
                 return;
 
@@ -165,7 +165,7 @@ public sealed class BleScanner : IDisposable
     {
         try
         {
-            var ble = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
+            using var ble = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
             if (ble == null)
             {
                 ReportDevice(address, NormalizePeripheralName(fallbackName));
@@ -218,14 +218,14 @@ public sealed class BleScanner : IDisposable
         BluetoothLEAdvertisementWatcherStoppedEventArgs e)
     {
         if (e.Error != BluetoothError.Success)
-            ScanStatus?.Invoke($"BLE 广播扫描停止: {e.Error}");
+            ScanStatus?.Invoke($"BLE advertisement scan stopped: {e.Error}");
     }
 
     private void OnDeviceWatcherEnumerationCompleted(DeviceWatcher w, object e)
     {
         if (_seen.Count == 0)
             ScanStatus?.Invoke(
-                "未发现 PowerDAC。请确认设备已通电，且 Windows 蓝牙已开启。");
+                "No PowerDAC found. Ensure the device is powered on and Windows Bluetooth is enabled.");
     }
 
     private static string ResolveName(string? fallbackName, BluetoothLEDevice ble)
@@ -312,5 +312,4 @@ public sealed class BleScanner : IDisposable
 
     public void Dispose() => Stop();
 }
-
 public sealed record BleDeviceInfo(ulong Address, string Name, string DisplayAddress, string? DeviceId = null);

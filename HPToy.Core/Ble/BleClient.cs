@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -44,6 +44,9 @@ public sealed class BleClient : IBleTransport
     private GattCharacteristic? _fff1;
     private GattCharacteristic? _fff2;
     private GattCharacteristic? _fff3;
+//
+    private IReadOnlyList<GattDeviceService>? _activeServices;
+//
     private bool _bleBusy;
     private BlePacket? _inFlight;
     private readonly PeripheralData _pd = new();
@@ -283,7 +286,7 @@ public sealed class BleClient : IBleTransport
         {
             if (_pd.IsPresetCached())
             {
-                EmitLog("使用连接缓存的预设数据…");
+                EmitLog("Using cached preset data from connection...");
                 ApplyImportResult(applyImport(_pd.Clone()));
                 return;
             }
@@ -298,19 +301,19 @@ public sealed class BleClient : IBleTransport
     private void ApplyImportResult(string? err)
     {
         if (err == null)
-            EmitLog("预设已导入。");
+            EmitLog("Preset imported.");
         else
-            EmitLog($"预设导入失败: {err}");
+            EmitLog($"Preset import failed: {err}");
     }
 
     private void ImportPresetBodyFromCache(Func<PeripheralData, string?> applyImport)
     {
-        EmitLog("正在从设备读取预设（头已缓存）…");
+        EmitLog("Reading preset from device (header cached)...");
         _pd.ImportPresetBody(new PostAction(() =>
         {
             if (!_pd.IsPresetCached())
             {
-                EmitLog("预设读取失败。");
+                EmitLog("Failed to read preset.");
                 return;
             }
 
@@ -320,13 +323,13 @@ public sealed class BleClient : IBleTransport
 
     private async Task ImportPresetFromCacheAsync(Func<PeripheralData, string?> applyImport)
     {
-        EmitLog("正在从设备读取预设…");
+        EmitLog("Reading preset from device...");
         var importPd = new PeripheralData();
         importPd.Import(new PostAction(() =>
         {
             if (!importPd.IsPresetCached())
             {
-                EmitLog("预设读取失败。");
+                EmitLog("Failed to read preset.");
                 return;
             }
 
@@ -360,7 +363,7 @@ public sealed class BleClient : IBleTransport
         }
         catch (OperationCanceledException)
         {
-            const string msg = "连接超时。请确认设备已开机且在范围内，并检查 Windows 蓝牙已开启。";
+            const string msg = "Connection timed out. Ensure the device is powered on, in range, and Windows Bluetooth is enabled.";
             EmitLog(msg);
             await DisconnectCoreAsync();
             throw new TimeoutException(msg);
@@ -377,7 +380,7 @@ public sealed class BleClient : IBleTransport
         await Task.Delay(1000, cancellationToken);
         State = BleConnectionState.Connecting;
         RaiseStateChanged();
-        EmitLog("正在连接…");
+        EmitLog("Connecting...");
 
         try
         {
@@ -392,7 +395,7 @@ public sealed class BleClient : IBleTransport
 
             var services = await OpenAndDiscoverServicesAsync(bluetoothAddress, deviceId, cancellationToken);
 
-            EmitLog("读取特征…");
+            EmitLog("Reading characteristics...");
             await ResolveFffCharacteristicsAsync(services, cancellationToken);
 
             _fff2!.ValueChanged += OnCharacteristicValueChanged;
@@ -400,12 +403,12 @@ public sealed class BleClient : IBleTransport
 
             State = BleConnectionState.Connected;
             RaiseStateChanged();
-            EmitLog("启用通知…");
+            EmitLog("Enabling notifications...");
 
             await EnableNotificationsAsync(_fff2, cancellationToken);
             await EnableNotificationsAsync(_fff3, cancellationToken);
 
-            EmitLog("应用握手…");
+            EmitLog("Handshake...");
             StartPairedProcess(device.GetPairingCode());
         }
         catch (OperationCanceledException)
@@ -414,7 +417,7 @@ public sealed class BleClient : IBleTransport
         }
         catch (Exception ex)
         {
-            EmitLog($"连接失败: {ex.Message}");
+            EmitLog($"Connection failed: {ex.Message}");
             await DisconnectCoreAsync();
             throw;
         }
@@ -425,15 +428,74 @@ public sealed class BleClient : IBleTransport
         string? deviceId,
         CancellationToken cancellationToken)
     {
-        EmitLog("打开设备…");
+        EmitLog("Opening device...");
         var device = await OpenDeviceAsync(bluetoothAddress, deviceId, cancellationToken);
         if (device == null)
-            throw new InvalidOperationException("无法打开蓝牙设备句柄（设备可能已关机或超出范围）。");
+            throw new InvalidOperationException("Unable to open Bluetooth device handle (device may be powered off or out of range).");
 
         _device = device;
         _device.ConnectionStatusChanged += OnConnectionStatusChanged;
 
-        // 不在每次连接时自动取消配对——第二次连接常因此找不到 FFF 特征。
+        EmitLog("Establishing GATT...");
+
+        const int maxAttempts = 20;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (attempt == 1)
+                EmitLog($"Waiting for BLE link... (status={device.ConnectionStatus})");
+            else if (attempt % 5 == 0)
+                LogBleOnly($"GATT 尝试 {attempt}/{maxAttempts}… (链路={device.ConnectionStatus})");
+
+            try
+            {
+                // 初回はキャッシュありで高速試行し、失敗時はキャッシュなしで実機へ直接問い合わせ
+                var mode = (attempt == 1) ? BluetoothCacheMode.Cached : BluetoothCacheMode.Uncached;
+                var fffResult = await BleAsync.WithTimeout(
+                    device.GetGattServicesForUuidAsync(Fff0ServiceId, mode),
+                    TimeSpan.FromSeconds(3),
+                    "Get FFF0 service");
+
+                if (fffResult.Status == GattCommunicationStatus.Success && fffResult.Services.Count > 0)
+                {
+                    EmitLog($"GATT connected (FFF0 service ready / {mode}）");
+                    _activeServices = fffResult.Services;
+                    return fffResult.Services;
+                }
+                if (fffResult.Services != null) DisposeGattServices(fffResult.Services);
+            }
+            catch (TimeoutException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (ArgumentException)
+            {
+                // 一時的なハンドル不整合時は少し待って再試行
+            }
+
+            await Task.Delay(250, cancellationToken);
+        }
+
+        throw new InvalidOperationException(
+            "GATT connection timed out: FFF0 service not found. Ensure the device is powered on and in range, then retry.");
+    }
+
+/*
+    private async Task<IReadOnlyList<GattDeviceService>> OpenAndDiscoverServicesAsync(
+        ulong bluetoothAddress,
+        string? deviceId,
+        CancellationToken cancellationToken)
+    {
+        EmitLog("Opening device...");
+        var device = await OpenDeviceAsync(bluetoothAddress, deviceId, cancellationToken);
+        if (device == null)
+            throw new InvalidOperationException("Unable to open Bluetooth device handle (device may be powered off or out of range).");
+
+        _device = device;
+        _device.ConnectionStatusChanged += OnConnectionStatusChanged;
+
+        // 不在每次连接时自动Unpair device——第二次连接常因此找不到 FFF 特征。
 
         // 用长生命周期的 _session 字段持有 GattSession，让 Windows 主动维持链路。
         // 注意：GattSession 必须保活，否则被 GC 回收后 MaintainConnection 立即失效。
@@ -452,7 +514,7 @@ public sealed class BleClient : IBleTransport
             EmitLog($"会话警告: {ex.Message}");
         }
 
-        EmitLog("建立 GATT…");
+        EmitLog("Establishing GATT...");
 
         const int maxAttempts = 60;
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
@@ -460,7 +522,7 @@ public sealed class BleClient : IBleTransport
             cancellationToken.ThrowIfCancellationRequested();
 
             if (attempt == 1)
-                EmitLog($"等待 BLE 链路… (当前={device.ConnectionStatus})");
+                EmitLog($"Waiting for BLE link... (status={device.ConnectionStatus})");
             else if (attempt % 10 == 0)
                 LogBleOnly($"GATT 尝试 {attempt}/{maxAttempts}… (链路={device.ConnectionStatus})");
 
@@ -470,7 +532,36 @@ public sealed class BleClient : IBleTransport
                 continue;
             }
 
-            try
+           try
+             {
+                // 全サービスではなく FFF0 サービスだけを直接高速取得する（キャッシュなし優先）
+                var fffResult = await BleAsync.WithTimeout(
+                    device.GetGattServicesForUuidAsync(Fff0ServiceId, BluetoothCacheMode.Uncached),
+                    TimeSpan.FromSeconds(4),
+                    "Get FFF0 service");
+
+                if (fffResult.Status == GattCommunicationStatus.Success && fffResult.Services.Count > 0)
+                {
+                    EmitLog($"GATT connected (FFF0 service ready）");
+                    _activeServices = fffResult.Services;
+                    return fffResult.Services;
+                }
+                if (fffResult.Services != null) DisposeGattServices(fffResult.Services);
+
+                var cachedResult = await BleAsync.WithTimeout(
+                    device.GetGattServicesForUuidAsync(Fff0ServiceId, BluetoothCacheMode.Cached),
+                    TimeSpan.FromSeconds(4),
+                    "Get FFF0 service(缓存)");
+
+                if (cachedResult.Status == GattCommunicationStatus.Success && cachedResult.Services.Count > 0)
+                {
+                    EmitLog($"GATT 已连接（FFF0 缓存服务已就绪）");
+                    _activeServices = cachedResult.Services;
+                    return cachedResult.Services;
+                }
+                if (cachedResult.Services != null) DisposeGattServices(cachedResult.Services);
+            }
+  /*
             {
                 var result = await GetGattServicesAsync(device, BluetoothCacheMode.Cached, cancellationToken);
                 if (result?.Status == GattCommunicationStatus.Success &&
@@ -478,6 +569,7 @@ public sealed class BleClient : IBleTransport
                     ServicesIncludeFffService(result.Services))
                 {
                     EmitLog($"GATT 已连接（{result.Services.Count} 个服务）");
+                    _activeServices = result.Services;   // ★ 1箇所目：追加
                     return result.Services;
                 }
 
@@ -487,10 +579,11 @@ public sealed class BleClient : IBleTransport
                     ServicesIncludeFffService(result.Services))
                 {
                     EmitLog($"GATT 已连接（{result.Services.Count} 个服务）");
+                    _activeServices = result.Services;   // ★ 2箇所目：追加
                     return result.Services;
                 }
             }
-            catch (TimeoutException)
+             catch (TimeoutException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
             }
@@ -546,9 +639,9 @@ public sealed class BleClient : IBleTransport
         }
 
         throw new InvalidOperationException(
-            "GATT 连接超时，未找到 FFF0 服务。请确认设备已开机并在范围内后重试。");
+            "GATT connection timed out: FFF0 service not found. Ensure the device is powered on and in range, then retry.");
     }
-
+  */
     private static async Task<GattDeviceServicesResult?> GetGattServicesAsync(
         BluetoothLEDevice device,
         BluetoothCacheMode cacheMode,
@@ -579,17 +672,17 @@ public sealed class BleClient : IBleTransport
             if (!pairing.IsPaired)
                 return;
 
-            EmitLog("清除残留配对记录…");
+            EmitLog("Clearing stale pairing record...");
             var result = await BleAsync.WithTimeout(
-                pairing.UnpairAsync(), TimeSpan.FromSeconds(8), "取消配对");
-            EmitLog($"取消配对: {result.Status}");
+                pairing.UnpairAsync(), TimeSpan.FromSeconds(8), "Unpair device");
+            EmitLog($"Unpair device: {result.Status}");
         }
         catch (Exception ex)
         {
-            EmitLog($"取消配对异常: {ex.Message}");
+            EmitLog($"Unpair device异常: {ex.Message}");
         }
     }
-
+/*
     private static async Task<BluetoothLEDevice?> OpenDeviceAsync(
         ulong bluetoothAddress,
         string? deviceId,
@@ -600,13 +693,13 @@ public sealed class BleClient : IBleTransport
         if (!string.IsNullOrWhiteSpace(deviceId))
         {
             device = await BleAsync.WithTimeout(
-                BluetoothLEDevice.FromIdAsync(deviceId), TimeSpan.FromSeconds(5), "打开设备");
+                BluetoothLEDevice.FromIdAsync(deviceId), TimeSpan.FromSeconds(5), "Open device");
         }
 
         device ??= await BleAsync.WithTimeout(
             BluetoothLEDevice.FromBluetoothAddressAsync(bluetoothAddress),
             TimeSpan.FromSeconds(5),
-            "打开设备");
+            "Open device");
 
         if (device != null)
             return device;
@@ -615,9 +708,48 @@ public sealed class BleClient : IBleTransport
         {
             cancellationToken.ThrowIfCancellationRequested();
             device = await BleAsync.WithTimeout(
-                BluetoothLEDevice.FromIdAsync(id), TimeSpan.FromSeconds(3), "打开设备");
+                BluetoothLEDevice.FromIdAsync(id), TimeSpan.FromSeconds(3), "Open device");
             if (device != null)
                 break;
+        }
+
+        return device;
+    }
+*/
+    private static async Task<BluetoothLEDevice?> OpenDeviceAsync(
+        ulong bluetoothAddress,
+        string? deviceId,
+        CancellationToken cancellationToken)
+    {
+        BluetoothLEDevice? device = null;
+
+        if (bluetoothAddress != 0)
+        {
+            try
+            {
+                device = await BleAsync.WithTimeout(
+                    BluetoothLEDevice.FromBluetoothAddressAsync(bluetoothAddress),
+                    TimeSpan.FromSeconds(5),
+                    "Open device");
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        if (device == null && !string.IsNullOrWhiteSpace(deviceId) &&
+            deviceId.StartsWith("BluetoothLE#", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                device = await BleAsync.WithTimeout(
+                    BluetoothLEDevice.FromIdAsync(deviceId),
+                    TimeSpan.FromSeconds(5),
+                    "Open device");
+            }
+            catch (ArgumentException)
+            {
+            }
         }
 
         return device;
@@ -701,16 +833,16 @@ public sealed class BleClient : IBleTransport
             var refresh = await BleAsync.WithTimeout(
                 _device.GetGattServicesAsync(BluetoothCacheMode.Uncached),
                 TimeSpan.FromSeconds(5),
-                "刷新 GATT 服务");
+                "Refresh GATT services");
 
             if (refresh.Status == GattCommunicationStatus.Success && refresh.Services.Count > 0)
                 services = refresh.Services;
         }
 
         var svcList = string.Join(", ", services.Select(s => s.Uuid.ToString()));
-        EmitLog($"已发现服务: {svcList}");
+        EmitLog($"Discovered services: {svcList}");
         throw new InvalidOperationException(
-            "未找到 FFF1/FFF2/FFF3 特征。请确认连接的是 PowerDAC（PDV21Peripheral）。");
+            "FFF1/FFF2/FFF3 characteristics not found. Ensure the connected device is PowerDAC (PDV21Peripheral).");
     }
 
     private async Task<GattDeviceService?> GetFff0ServiceAsync(CancellationToken cancellationToken)
@@ -727,7 +859,7 @@ public sealed class BleClient : IBleTransport
                 var byUuid = await BleAsync.WithTimeout(
                     _device.GetGattServicesForUuidAsync(Fff0ServiceId, cacheMode),
                     TimeSpan.FromSeconds(5),
-                    "FFF0 服务");
+                    "FFF0 service");
                 if (byUuid.Status == GattCommunicationStatus.Success && byUuid.Services.Count > 0)
                     return byUuid.Services[0];
             }
@@ -794,7 +926,7 @@ public sealed class BleClient : IBleTransport
             var chars = await BleAsync.WithTimeout(
                 service.GetCharacteristicsAsync(cacheMode),
                 TimeSpan.FromSeconds(3),
-                "读取特征");
+                "Read characteristic");
             if (chars.Status == GattCommunicationStatus.Success)
                 AssignFffCharacteristics(chars.Characteristics);
         }
@@ -831,7 +963,7 @@ public sealed class BleClient : IBleTransport
             var result = await BleAsync.WithTimeout(
                 service.GetCharacteristicsForUuidAsync(characteristicId, cacheMode),
                 TimeSpan.FromSeconds(3),
-                "读取特征");
+                "Read characteristic");
             if (result.Status == GattCommunicationStatus.Success && result.Characteristics.Count > 0)
                 assign(result.Characteristics[0]);
         }
@@ -854,7 +986,7 @@ public sealed class BleClient : IBleTransport
                 var chars = await BleAsync.WithTimeout(
                     service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached),
                     TimeSpan.FromSeconds(3),
-                    "读取特征");
+                    "Read characteristic");
                 if (chars.Status == GattCommunicationStatus.Success)
                     AssignFffCharacteristics(chars.Characteristics);
             }
@@ -880,7 +1012,7 @@ public sealed class BleClient : IBleTransport
     {
         await ResolveFffCharacteristicsAsync(services, cancellationToken);
     }
-
+/*
     private async Task EnableNotificationsAsync(GattCharacteristic ch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -888,9 +1020,33 @@ public sealed class BleClient : IBleTransport
             ch.WriteClientCharacteristicConfigurationDescriptorAsync(
                 GattClientCharacteristicConfigurationDescriptorValue.Notify),
             TimeSpan.FromSeconds(5),
-            "启用通知");
+            "Enable notifications");
         if (status != GattCommunicationStatus.Success)
-            throw new InvalidOperationException($"启用通知失败 ({status})");
+            throw new InvalidOperationException($"Enable notifications失败 ({status})");
+    }
+*/
+    private async Task EnableNotificationsAsync(GattCharacteristic ch, CancellationToken cancellationToken)
+    {
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var status = await BleAsync.WithTimeout(
+                    ch.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify),
+                    TimeSpan.FromSeconds(5),
+                    "Enable notifications");
+                if (status == GattCommunicationStatus.Success)
+                    return;
+                if (attempt == 3)
+                    throw new InvalidOperationException($"Enable notifications失败 ({status})");
+            }
+            catch (ArgumentException) when (attempt < 3)
+            {
+                await Task.Delay(250, cancellationToken);
+            }
+        }
     }
 
     private void OnConnectionStatusChanged(BluetoothLEDevice sender, object args) =>
@@ -914,19 +1070,19 @@ public sealed class BleClient : IBleTransport
             if (DateTime.UtcNow < _suppressDisconnectUntil && _expectingInitDspDisconnect)
             {
                 _gattRestoreNeeded = true;
-                EmitLog("InitDsp 后忽略短暂断开");
+                EmitLog("Ignoring brief disconnect after InitDsp");
                 return;
             }
 
             if (_bleBusy || _inFlight != null || _packets.Count > 0 || _flashTransferActive)
             {
                 _gattRestoreNeeded = true;
-                LogBleOnly("链路短暂抖动，正在恢复…");
+                LogBleOnly("Link briefly dropped, recovering...");
                 _ = TryRestoreGattSessionAsync(force: true, quiet: true);
                 return;
             }
 
-            EmitLog("设备已断开。");
+            EmitLog("Device disconnected.");
             _ = DisconnectCoreAsync();
         }
     }
@@ -1000,7 +1156,7 @@ public sealed class BleClient : IBleTransport
             var servicesResult = await BleAsync.WithTimeout(
                 _device.GetGattServicesAsync(BluetoothCacheMode.Uncached),
                 TimeSpan.FromSeconds(10),
-                "恢复 GATT 服务");
+                "Restore GATT services");
 
             if (servicesResult.Status != GattCommunicationStatus.Success
                 || servicesResult.Services.Count == 0)
@@ -1025,14 +1181,14 @@ public sealed class BleClient : IBleTransport
 
             _gattRestoreNeeded = false;
             if (!quiet)
-                EmitLog("GATT 已恢复，可继续写入。");
+                EmitLog("GATT restored, resuming writes.");
             else
-                LogBleOnly("InitDsp 后 GATT 已静默恢复。");
+                LogBleOnly("GATT silently restored after InitDsp.");
             return true;
         }
         catch (Exception ex)
         {
-            EmitLog($"GATT 恢复失败: {ex.Message}");
+            EmitLog($"GATT restore failed: {ex.Message}");
             return false;
         }
         finally
@@ -1068,7 +1224,7 @@ public sealed class BleClient : IBleTransport
         if (completed != writeTask)
         {
             try { await writeTask; } catch { /* drain orphan */ }
-            throw new TimeoutException($"写入数据 超时 ({timeout.TotalSeconds:0}s)");
+            throw new TimeoutException($"Write data timed out ({timeout.TotalSeconds:0}s)");
         }
 
         return await writeTask;
@@ -1107,6 +1263,13 @@ public sealed class BleClient : IBleTransport
         }
 
         _fff1 = null;
+
+        // ▼ この4行ブロックを追加します
+        if (_activeServices != null)
+        {
+            DisposeGattServices(_activeServices);
+            _activeServices = null;
+        }
 
         if (_session != null)
         {
@@ -1253,7 +1416,7 @@ public sealed class BleClient : IBleTransport
 
             if (status != GattCommunicationStatus.Success && !isInitDsp)
             {
-                AbortTransfer($"写入失败 ({status})");
+                AbortTransfer($"Write failed ({status})");
                 return;
             }
 
@@ -1267,7 +1430,7 @@ public sealed class BleClient : IBleTransport
         {
             _inFlight = null;
             _gattRestoreNeeded = true;
-            LogBleOnly("GATT 句柄失效，正在恢复…");
+            LogBleOnly("GATT handle invalidated, recovering...");
             if (await TryRestoreGattSessionAsync(force: true, quiet: true))
             {
                 _packets.AddFirst(packet);
@@ -1455,25 +1618,25 @@ public sealed class BleClient : IBleTransport
                 }
                 catch (Exception ex)
                 {
-                    EmitLog($"同步设备设置失败: {ex.Message}");
+                    EmitLog($"Failed to sync device settings: {ex.Message}");
                 }
 
                 var ack = dev.GetAckDeviceChecksum();
                 if (ack != 0 && ack == checksum)
                 {
-                    EmitLog($"已连接。设备校验=0x{checksum:X4}, 应用=0x{checksum:X4}");
+                    EmitLog($"Connected. Device checksum=0x{checksum:X4}, App=0x{checksum:X4}");
                     dev.SetAckDeviceChecksum(checksum);
                 }
                 else
                 {
                     var appChecksum = dev.GetActivePreset().GetChecksum();
-                    EmitLog($"已连接。设备校验=0x{checksum:X4}, 应用=0x{appChecksum:X4}");
+                    EmitLog($"Connected. Device checksum=0x{checksum:X4}, App=0x{appChecksum:X4}");
 
                     if (appChecksum == checksum)
                         dev.SetAckDeviceChecksum(checksum);
                     else if (dev.GetActiveKeyPreset().Equals("No processing", StringComparison.Ordinal))
                     {
-                        EmitLog($"已连接。设备校验=0x{checksum:X4}，写入 No processing…");
+                        EmitLog($"Connected. Device checksum=0x{checksum:X4}, writing No processing...");
                         PushActivePresetToDevice(dev);
                     }
                     else
@@ -1485,14 +1648,14 @@ public sealed class BleClient : IBleTransport
 
     private void PushActivePresetToDevice(HiFiToyDevice dev)
     {
-        EmitLog("写入 No processing 到 DSP…");
+        EmitLog("Writing No processing to DSP...");
         dev.GetActivePreset().SendToPeripheral(true);
         ScheduleAfterBleIdle(() =>
         {
             QueryDeviceChecksum(cs =>
             {
                 dev.SetAckDeviceChecksum(cs);
-                EmitLog($"No processing 已应用，校验=0x{cs:X4}");
+                EmitLog($"No processing applied, checksum=0x{cs:X4}");
             });
         });
     }
@@ -1594,7 +1757,7 @@ public sealed class BleClient : IBleTransport
             bytes[5 - i] = (byte)((address >> (i * 8)) & 0xFF);
         return string.Join(":", bytes.Select(b => b.ToString("X2")));
     }
-
+/*
     internal static string FormatBleDeviceId(ulong address)
     {
         var mac = FormatMac(address);
@@ -1611,7 +1774,7 @@ public sealed class BleClient : IBleTransport
         yield return $"BluetoothLE#BluetoothLE{lower}-{lower}";
         yield return $"BluetoothLE#BluetoothLE{mac}-{mac}";
     }
-
+*/
     private void EmitLog(string message)
     {
         RaiseLog(message);
