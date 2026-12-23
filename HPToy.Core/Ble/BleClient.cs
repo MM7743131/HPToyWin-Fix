@@ -67,6 +67,7 @@ public sealed class BleClient : IBleTransport
     private Action? _afterBleIdleAction;
     private readonly Queue<Action> _afterBleIdleActions = new();
     private readonly BlockingCollection<Action> _bleQueue = new();
+    private CancellationTokenSource? _activeConnectCts;
     private readonly Thread _bleWorker;
 
     private BleClient()
@@ -102,7 +103,11 @@ public sealed class BleClient : IBleTransport
     public Task ConnectAsync(ulong bluetoothAddress, HiFiToyDevice device, string? deviceId = null) =>
         RunOnBleThreadAsync(() => ConnectAsyncCore(bluetoothAddress, device, deviceId));
 
-    public Task DisconnectAsync() => RunOnBleThreadAsync(DisconnectCoreAsync);
+    public Task DisconnectAsync()
+    {
+        try { _activeConnectCts?.Cancel(); } catch { }
+        return RunOnBleThreadAsync(DisconnectCoreAsync);
+    }
 
     /// <summary>
     /// Queues a flash write (Export / InitDsp). Rejects overlapping requests so rapid
@@ -355,7 +360,8 @@ public sealed class BleClient : IBleTransport
         HiFiToyDevice device,
         string? deviceId)
     {
-        using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _activeConnectCts = connectCts;
         try
         {
             await ConnectCoreAsync(bluetoothAddress, device, deviceId, connectCts.Token)
@@ -363,10 +369,15 @@ public sealed class BleClient : IBleTransport
         }
         catch (OperationCanceledException)
         {
-            const string msg = "Connection timed out. Ensure the device is powered on, in range, and Windows Bluetooth is enabled.";
+            const string msg = "Connection timed out or cancelled.";
             EmitLog(msg);
             await DisconnectCoreAsync();
             throw new TimeoutException(msg);
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeConnectCts, connectCts))
+                _activeConnectCts = null;
         }
     }
 
@@ -450,16 +461,19 @@ public sealed class BleClient : IBleTransport
 
             try
             {
-                // 初回はキャッシュありで高速試行し、失敗時はキャッシュなしで実機へ直接問い合わせ
-                var mode = (attempt == 1) ? BluetoothCacheMode.Cached : BluetoothCacheMode.Uncached;
+                // 別PC/スマホ切替直後の古いキャッシュ不整合を防ぐため、初回からUncachedで実機へ直接問い合わせ
+                if (attempt == 1)
+                    await Task.Delay(300, cancellationToken);
+
+                var mode = BluetoothCacheMode.Uncached;
                 var fffResult = await BleAsync.WithTimeout(
                     device.GetGattServicesForUuidAsync(Fff0ServiceId, mode),
-                    TimeSpan.FromSeconds(3),
+                    TimeSpan.FromSeconds(4),
                     "Get FFF0 service");
 
                 if (fffResult.Status == GattCommunicationStatus.Success && fffResult.Services.Count > 0)
                 {
-                    EmitLog($"GATT connected (FFF0 service ready / {mode}）");
+                    EmitLog($"GATT connected (FFF0 service ready / {mode})");
                     _activeServices = fffResult.Services;
                     return fffResult.Services;
                 }
