@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Threading;
 using HPToy.Core.Ble;
 using HPToy.Core.Device;
@@ -90,6 +90,55 @@ public sealed class HPToyAppService
         Device.SetPairingCode(code);
         HiFiToyDeviceManager.Instance.Store();
         BleClient.Instance.StartPairedProcess(code);
+    }
+
+    private readonly System.Threading.SemaphoreSlim _autoMuteLock = new(1, 1);
+
+    public async System.Threading.Tasks.Task RunWithAutoMuteAsync(Action action)
+    {
+        if (action == null) return;
+
+        if (!IsConnectionReady)
+        {
+            action();
+            return;
+        }
+
+        await _autoMuteLock.WaitAsync();
+        try
+        {
+            var volume = Device.GetActivePreset()?.GetVolume();
+            if (volume == null)
+            {
+                action();
+                return;
+            }
+
+            float savedDb = volume.GetDb();
+            if (savedDb <= Volume.HwMuteDb + 0.5f)
+            {
+                action();
+                return;
+            }
+
+            try
+            {
+                volume.SetDb(Volume.HwMuteDb);
+                volume.SendToPeripheral(true);
+                await System.Threading.Tasks.Task.Delay(120);
+                action();
+                await System.Threading.Tasks.Task.Delay(280);
+            }
+            finally
+            {
+                volume.SetDb(savedDb);
+                volume.SendToPeripheral(true);
+            }
+        }
+        finally
+        {
+            _autoMuteLock.Release();
+        }
     }
 
     public void ApplyPreset(string presetName)
