@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using HPToy.Core.Ble;
@@ -56,6 +56,7 @@ public partial class MainWindow : Window
         {
             WriteProgressBar.Visibility = Visibility.Visible;
             WriteProgressBar.Value = 100 - Math.Min(count, 100);
+            LogText.Text = "Writing to device...";
         };
         app.WriteCompleted += () =>
         {
