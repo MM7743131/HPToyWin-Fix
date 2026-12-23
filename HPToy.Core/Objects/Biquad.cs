@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Globalization;
 using HPToy.Core.Ble;
 using HPToy.Core.Device;
@@ -63,18 +63,32 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
 
     public void SendToPeripheral(bool response)
     {
-        if (_params.GetTypeValue() == BiquadParam.Type.BIQUAD_USER)
+        var typeVal = _params.GetTypeValue();
+        if (typeVal == BiquadParam.Type.BIQUAD_USER ||
+            typeVal == BiquadParam.Type.BIQUAD_LOWSHELF ||
+            typeVal == BiquadParam.Type.BIQUAD_HIGHSHELF)
         {
             var b = new byte[22];
             b[0] = _address0;
             b[1] = _address1;
-            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(2), _params.GetB0());
-            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(6), _params.GetB1());
-            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(10), _params.GetB2());
-            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(14), _params.GetA1());
-            BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(18), _params.GetA2());
+            if (_enabled)
+            {
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(2), _params.GetB0());
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(6), _params.GetB1());
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(10), _params.GetB2());
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(14), _params.GetA1());
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(18), _params.GetA2());
+            }
+            else
+            {
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(2), 1.0f);
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(6), 0.0f);
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(10), 0.0f);
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(14), 0.0f);
+                BinaryPrimitives.WriteSingleLittleEndian(b.AsSpan(18), 0.0f);
+            }
 
-            BleClient.Instance.SendDataToDsp(b, true);
+            BleClient.Instance.SendDataToDsp(b, response);
         }
         else
         {
@@ -158,7 +172,16 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
         var xmlData = new XmlData();
         xmlData.AddXmlElement("HiddenGui", _hiddenGui);
         xmlData.AddXmlElement("Order", _params.OrderValue);
-        xmlData.AddXmlElement("Type", _params.TypeValue);
+        bool isShelf = _params.TypeValue == BiquadParam.Type.BIQUAD_LOWSHELF ||
+                       _params.TypeValue == BiquadParam.Type.BIQUAD_HIGHSHELF;
+        xmlData.AddXmlElement("Type", isShelf ? BiquadParam.Type.BIQUAD_USER : _params.TypeValue);
+        if (isShelf)
+        {
+            xmlData.AddXmlElement("SubType", _params.TypeValue);
+            xmlData.AddXmlElement("Freq", _params.GetFreq());
+            xmlData.AddXmlElement("QFac", _params.GetQFac());
+            xmlData.AddXmlElement("DbVolume", _params.GetDbVolume());
+        }
         xmlData.AddXmlElement("MaxFreq", _params.MaxFreq);
         xmlData.AddXmlElement("MinFreq", _params.MinFreq);
         xmlData.AddXmlElement("MaxQ", _params.MaxQ);
@@ -186,7 +209,11 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
     {
         string? elementName = null;
         var count = 0;
-         _enabled = true;   // ★ この1行を追加（既存のEnabledタグ無しプリセット互換のためデフォルトtrue）
+        _enabled = true;
+        byte subType = 0;
+        short shelfFreq = 100;
+        float shelfQ = 0.71f;
+        float shelfDb = 0.0f;
         float b0 = 1.0f, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
 
         do
@@ -227,6 +254,22 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                 {
                     _params.SetTypeValue(byte.Parse(elementValue, CultureInfo.InvariantCulture));
                     count++;
+                }
+                if (elementName.Equals("SubType", StringComparison.Ordinal))
+                {
+                    subType = byte.Parse(elementValue, CultureInfo.InvariantCulture);
+                }
+                if (elementName.Equals("Freq", StringComparison.Ordinal))
+                {
+                    shelfFreq = short.Parse(elementValue, CultureInfo.InvariantCulture);
+                }
+                if (elementName.Equals("QFac", StringComparison.Ordinal))
+                {
+                    shelfQ = float.Parse(elementValue, CultureInfo.InvariantCulture);
+                }
+                if (elementName.Equals("DbVolume", StringComparison.Ordinal))
+                {
+                    shelfDb = float.Parse(elementValue, CultureInfo.InvariantCulture);
                 }
                 if (elementName.Equals("MaxFreq", StringComparison.Ordinal))
                 {
@@ -290,7 +333,17 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
         {
             throw new IOException("Biquad=" + _address0 + ". Import from xml is not success.");
         }
-        _params.SetCoefs(b0, b1, b2, a1, a2);
+        if (subType == BiquadParam.Type.BIQUAD_LOWSHELF || subType == BiquadParam.Type.BIQUAD_HIGHSHELF)
+        {
+            _params.SetTypeValue(subType);
+            _params.SetFreq(shelfFreq);
+            _params.SetQFac(shelfQ);
+            _params.SetDbVolume(shelfDb);
+        }
+        else
+        {
+            _params.SetCoefs(b0, b1, b2, a1, a2);
+        }
     }
 
     public sealed class BiquadParam : ICloneable
@@ -625,6 +678,32 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                         _b1 = 0;
                         _b2 = -alpha / a0;
                         break;
+                    case Type.BIQUAD_LOWSHELF:
+                        ampl = (float)Math.Pow(10, dbVolume / 40);
+                        alpha = s / (2 * qFac);
+                        {
+                            var sqrtA2Alpha = (float)(2.0 * Math.Sqrt(ampl) * alpha);
+                            a0 = (ampl + 1) + (ampl - 1) * c + sqrtA2Alpha;
+                            _a1 = (2 * ((ampl - 1) + (ampl + 1) * c)) / a0;
+                            _a2 = ((ampl + 1) + (ampl - 1) * c - sqrtA2Alpha) / (-a0);
+                            _b0 = (ampl * ((ampl + 1) - (ampl - 1) * c + sqrtA2Alpha)) / a0;
+                            _b1 = (2 * ampl * ((ampl - 1) - (ampl + 1) * c)) / a0;
+                            _b2 = (ampl * ((ampl + 1) - (ampl - 1) * c - sqrtA2Alpha)) / a0;
+                        }
+                        break;
+                    case Type.BIQUAD_HIGHSHELF:
+                        ampl = (float)Math.Pow(10, dbVolume / 40);
+                        alpha = s / (2 * qFac);
+                        {
+                            var sqrtA2Alpha = (float)(2.0 * Math.Sqrt(ampl) * alpha);
+                            a0 = (ampl + 1) - (ampl - 1) * c + sqrtA2Alpha;
+                            _a1 = (-2 * ((ampl - 1) - (ampl + 1) * c)) / a0;
+                            _a2 = ((ampl + 1) - (ampl - 1) * c - sqrtA2Alpha) / (-a0);
+                            _b0 = (ampl * ((ampl + 1) + (ampl - 1) * c + sqrtA2Alpha)) / a0;
+                            _b1 = (-2 * ampl * ((ampl - 1) + (ampl + 1) * c)) / a0;
+                            _b2 = (ampl * ((ampl + 1) + (ampl - 1) * c - sqrtA2Alpha)) / a0;
+                        }
+                        break;
                     case Type.BIQUAD_OFF:
                         _b0 = 1.0f;
                         _b1 = 0.0f;
@@ -767,6 +846,8 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                 case Type.BIQUAD_ALLPASS:
                     return _freq.ToString(CultureInfo.CurrentCulture) + "Hz";
                 case Type.BIQUAD_PARAMETRIC:
+                case Type.BIQUAD_LOWSHELF:
+                case Type.BIQUAD_HIGHSHELF:
                     return string.Format(CultureInfo.CurrentCulture, "{0}Hz Q:{1:F2} dB:{2:F1}",
                         _freq, _qFac, _dbVolume);
                 case Type.BIQUAD_USER:
@@ -787,13 +868,15 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
             public const byte BIQUAD_ALLPASS = 4;
             public const byte BIQUAD_BANDPASS = 5;
             public const byte BIQUAD_USER = 6;
+            public const byte BIQUAD_LOWSHELF = 7;
+            public const byte BIQUAD_HIGHSHELF = 8;
             public const byte BIQUAD_DEFAULT = BIQUAD_PARAMETRIC;
 
             private byte _value = BIQUAD_DEFAULT;
 
             public void SetValue(byte value)
             {
-                if (value > BIQUAD_USER) value = BIQUAD_USER;
+                if (value > BIQUAD_HIGHSHELF) value = BIQUAD_HIGHSHELF;
                 if (value < BIQUAD_OFF) value = BIQUAD_OFF;
                 _value = value;
             }

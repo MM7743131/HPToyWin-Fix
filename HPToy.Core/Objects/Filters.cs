@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using HPToy.Core.Device;
 using HPToy.Core.Numbers;
 using HPToy.Core.Tas5558;
@@ -15,6 +15,7 @@ public sealed class Filters : IHiFiToyObject, ICloneable
     private byte _activeBiquadIndex;
     private bool _activeNullLp;
     private bool _activeNullHp;
+    private bool _peqBypass;
 
     public Filters(byte address0, byte address1)
     {
@@ -382,31 +383,11 @@ public sealed class Filters : IHiFiToyObject, ICloneable
         passFilter.SendToPeripheral(true);
     }
 
-    public bool IsPEQEnabled()
-     {
-        var biquads = GetBiquads(BIQUAD_PARAMETRIC);
-        biquads.AddRange(GetBiquads(BIQUAD_ALLPASS));
-
-        // 1つでも有効なPEQバンドがあれば「PEQ有効（Bypassではない）」と判定する
-        // （他バンドを強制的に false に書き換える破壊的処理は削除）
-        return biquads.Count == 0 || biquads.Any(b => b.IsEnabled());
-    }
+    public bool IsPEQEnabled() => !_peqBypass;
 
     public void SetPEQEnabled(bool enabled)
     {
-        var biquads = GetBiquads(BIQUAD_PARAMETRIC);
-        biquads.AddRange(GetBiquads(BIQUAD_ALLPASS));
-
-        foreach (var b in biquads)
-        {
-            if (b.IsEnabled() != enabled)
-            {
-                b.SetEnabled(enabled);
-                b.SendToPeripheral(true);
-            }
-        }
-
-        if (!GetActiveBiquad()!.IsEnabled()) NextActiveBiquadIndex();
+        _peqBypass = !enabled;
     }
 
     public short GetBetterNewFreqForBiquad(Biquad? b)
@@ -451,6 +432,7 @@ public sealed class Filters : IHiFiToyObject, ICloneable
 
     public float GetAFR(float freqX)
     {
+        if (_peqBypass) return 1.0f;
         var resultAfr = 1.0f;
         for (var i = 0; i < 7; i++)
         {
@@ -465,9 +447,32 @@ public sealed class Filters : IHiFiToyObject, ICloneable
 
     public void SendToPeripheral(bool response)
     {
+        SendInternal(skipOffBands: false, response: response);
+    }
+
+    public void SendBypassToggleToPeripheral()
+    {
+        SendInternal(skipOffBands: true, response: false);
+    }
+
+    private void SendInternal(bool skipOffBands, bool response)
+    {
         for (var i = 0; i < 7; i++)
         {
-            _biquads[i].SendToPeripheral(true);
+            if (skipOffBands && _biquads[i].GetParams().TypeValue == BIQUAD_OFF)
+                continue;
+
+            if (_peqBypass)
+            {
+                bool saved = _biquads[i].IsEnabled();
+                _biquads[i].SetEnabled(false);
+                _biquads[i].SendToPeripheral(response);
+                _biquads[i].SetEnabled(saved);
+            }
+            else
+            {
+                _biquads[i].SendToPeripheral(response);
+            }
         }
     }
 
