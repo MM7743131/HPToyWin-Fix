@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using HPToy.Core.Device;
@@ -45,7 +45,6 @@ public partial class PresetsView : UserControl, ILocalizableView
   {
     if (PresetList.SelectedItem is not PresetItem item) return;
     HPToyAppService.Instance.ApplyPreset(item.Name);
-    MessageBox.Show(Window.GetWindow(this), UiText.AppliedPreset(item.Name), UiText.PresetsTitle);
   }
 
   private void Delete_Click(object sender, RoutedEventArgs e)
