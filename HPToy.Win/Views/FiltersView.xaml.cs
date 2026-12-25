@@ -111,7 +111,7 @@ public partial class FiltersView : UserControl, ILocalizableView
             var db = p.GetDbVolume();
             if (float.IsNaN(db) || float.IsInfinity(db)) db = 0.0f;
             DbSlider.Value = db;
-            DbLabel.Text = $"{db:F1} dB";
+            DbLabel.Text = $"{(Math.Abs(db) < 0.05f ? 0f : db):F1} dB";
             UpdateFreqResponseGraph();
         }
         finally
@@ -146,6 +146,7 @@ public partial class FiltersView : UserControl, ILocalizableView
         var b = ActiveBiquad();
         if (b == null) return;
         b.SetEnabled(EnabledCheck.IsChecked == true);
+        UpdateFreqResponseGraph();
         if (HPToyAppService.Instance.Device.GetActivePreset().Filters.IsPEQEnabled()) await HPToyAppService.Instance.RunWithAutoMuteAsync(() => b.SendToPeripheral(true));
     }
 
@@ -187,7 +188,7 @@ public partial class FiltersView : UserControl, ILocalizableView
         var b = ActiveBiquad();
         if (b == null) return;
         b.GetParams().SetDbVolume((float)DbSlider.Value);
-        DbLabel.Text = $"{b.GetParams().GetDbVolume():F1} dB";
+        var curDb = b.GetParams().GetDbVolume(); DbLabel.Text = $"{(Math.Abs(curDb) < 0.05f ? 0f : curDb):F1} dB";
         UpdateFreqResponseGraph();
         if (HPToyAppService.Instance.Device.GetActivePreset().Filters.IsPEQEnabled()) b.SendToPeripheral(false);
     }
@@ -377,9 +378,9 @@ public partial class FiltersView : UserControl, ILocalizableView
         if (parsed.Count > maxBands)
             msg += $"\n(Skipped {parsed.Count - maxBands} extra filter(s) beyond band {maxBands}.)";
         if (preampDb.HasValue)
-            msg += $"\nRecommended Preamp: {preampDb.Value:+0.0;-0.0;0.0} dB (adjust Master Volume if clipping occurs).";
+            msg += $"\nRecommended Preamp: {(Math.Abs(preampDb.Value) < 0.05f ? 0f : preampDb.Value):+0.0;-0.0;0.0} dB (adjust Master Volume if clipping occurs).";
 
-        MessageBox.Show(msg, "Import EQ Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(msg, "Import EQ Complete", MessageBoxButton.OK, MessageBoxImage.None);
     }
 
     private void GraphZoom_Click(object sender, RoutedEventArgs e)
@@ -487,7 +488,7 @@ public partial class FiltersView : UserControl, ILocalizableView
         for (int i = 0; i <= steps; i++)
         {
             double x = (double)i / steps * w;
-            if (activeBand != null && filters.IsPEQEnabled())
+            if (activeBand != null && activeBand.IsEnabled() && filters.IsPEQEnabled())
                 bandPoints.Add(new Point(x, DbToY(bandDbs[i])));
             totalPoints.Add(new Point(x, DbToY(totalDbs[i])));
         }
@@ -497,8 +498,9 @@ public partial class FiltersView : UserControl, ILocalizableView
             FreqResponseCanvas.Children.Add(new System.Windows.Shapes.Polyline
             {
                 Points = bandPoints,
-                Stroke = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(120, 180, 180, 180)),
-                StrokeThickness = 1.2
+                Stroke = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(220, 230, 115, 0)),
+                StrokeThickness = 1.6,
+                StrokeDashArray = new System.Windows.Media.DoubleCollection { 4, 2 }
             });
         }
 

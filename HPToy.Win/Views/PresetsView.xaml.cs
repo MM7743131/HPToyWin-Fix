@@ -30,11 +30,13 @@ public partial class PresetsView : UserControl, ILocalizableView
 
   public void RefreshList()
   {
+    var selectedName = (PresetList.SelectedItem as PresetItem)?.Name;
     var names = HiFiToyPresetManager.Instance.GetPresetNameList();
     var items = names.Select(n => new PresetItem(n)).ToList();
     var active = HPToyAppService.Instance.Device.GetActiveKeyPreset();
     PresetList.ItemsSource = items;
-    PresetList.SelectedItem = items.FirstOrDefault(i => i.Name == active);
+    PresetList.SelectedItem = items.FirstOrDefault(i => i.Name == selectedName)
+                             ?? items.FirstOrDefault(i => i.Name == active);
   }
 
   private void PresetList_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
