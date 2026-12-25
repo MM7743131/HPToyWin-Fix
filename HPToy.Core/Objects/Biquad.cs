@@ -592,6 +592,52 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                         _qFac = (float)(Math.Sin(w0) / (2 * alpha));
                         break;
 
+                    case Type.BIQUAD_LOWSHELF:
+                    {
+                        double den = 1.0 - a1 - a2;
+                        if (Math.Abs(den) < 1e-6) break;
+                        double dcGain = (b0 + b1 + b2) / den;
+                        if (dcGain <= 0.0) break;
+                        double A = Math.Sqrt(dcGain);
+                        _dbVolume = (float)(40.0 * Math.Log10(A));
+                        double sumB = b0 + b2;
+                        double sumA = 1.0 - a2;
+                        double c = ((A + 1.0) * sumA - (A - 1.0) * (sumB / A)) / ((A - 1.0) * sumA - (A + 1.0) * (sumB / A));
+                        c = Math.Clamp(c, -0.99999, 0.99999);
+                        w0 = (float)Math.Acos(c);
+                        _freq = (short)Math.Round(w0 * Fs / (2.0 * Math.PI));
+                        double s = Math.Sin(w0);
+                        double ratio = (sumB / A) / sumA;
+                        double twoSqrtAAlpha = Math.Abs(((A + 1.0) - (A - 1.0) * c) - ratio * ((A + 1.0) + (A - 1.0) * c)) / Math.Max(1e-6, 1.0 + ratio);
+                        double alphaLs = twoSqrtAAlpha / (2.0 * Math.Sqrt(A));
+                        if (alphaLs > 1e-5)
+                            _qFac = (float)(s / (2.0 * alphaLs));
+                        break;
+                    }
+
+                    case Type.BIQUAD_HIGHSHELF:
+                    {
+                        double den = 1.0 + a1 - a2;
+                        if (Math.Abs(den) < 1e-6) break;
+                        double nyqGain = (b0 - b1 + b2) / den;
+                        if (nyqGain <= 0.0) break;
+                        double A = Math.Sqrt(nyqGain);
+                        _dbVolume = (float)(40.0 * Math.Log10(A));
+                        double sumB = b0 + b2;
+                        double sumA = 1.0 - a2;
+                        double c = ((A - 1.0) * sumA - (A + 1.0) * (sumB / A)) / ((A + 1.0) * sumA - (A - 1.0) * (sumB / A));
+                        c = Math.Clamp(c, -0.99999, 0.99999);
+                        w0 = (float)Math.Acos(c);
+                        _freq = (short)Math.Round(w0 * Fs / (2.0 * Math.PI));
+                        double s = Math.Sin(w0);
+                        double ratio = (sumB / A) / sumA;
+                        double twoSqrtAAlpha = Math.Abs(((A + 1.0) + (A - 1.0) * c) - ratio * ((A + 1.0) - (A - 1.0) * c)) / Math.Max(1e-6, 1.0 + ratio);
+                        double alphaHs = twoSqrtAAlpha / (2.0 * Math.Sqrt(A));
+                        if (alphaHs > 1e-5)
+                            _qFac = (float)(s / (2.0 * alphaHs));
+                        break;
+                    }
+
                     case Type.BIQUAD_ALLPASS:
                         arg = a1 / (b0 + 1);
                         if (arg > 1.0f || arg < -1.0f) break;
@@ -782,7 +828,34 @@ public sealed class Biquad : IHiFiToyObject, ICloneable
                 _a1 = Number523.ToFloat(BinaryOperation.CopyOfRange(b, 12, 16));
                 _a2 = Number523.ToFloat(BinaryOperation.CopyOfRange(b, 16, 20));
                 UpdateOrder();
+
+                if (_order.GetValue() == Order.BIQUAD_ORDER_2)
+                {
+                    if (Math.Abs(_b0 - 1.0f) < 1e-4f && Math.Abs(_b1) < 1e-4f && Math.Abs(_b2) < 1e-4f &&
+                        Math.Abs(_a1) < 1e-4f && Math.Abs(_a2) < 1e-4f)
+                    {
+                        _type.SetValue(Type.BIQUAD_PARAMETRIC);
+                        _freq = 1000;
+                        _qFac = 1.41f;
+                        _dbVolume = 0.0f;
+                        return true;
+                    }
+
+                    double denDc = 1.0 - _a1 - _a2;
+                    double denNyq = 1.0 + _a1 - _a2;
+                    double dcGain = Math.Abs(denDc) > 1e-6 ? (_b0 + _b1 + _b2) / denDc : 1.0;
+                    double nyqGain = Math.Abs(denNyq) > 1e-6 ? (_b0 - _b1 + _b2) / denNyq : 1.0;
+
+                    if (Math.Abs(dcGain - 1.0) < 0.02 && Math.Abs(nyqGain - 1.0) < 0.02)
+                        _type.SetValue(Type.BIQUAD_PARAMETRIC);
+                    else if (Math.Abs(nyqGain - 1.0) < 0.03 && Math.Abs(dcGain - 1.0) >= 0.02)
+                        _type.SetValue(Type.BIQUAD_LOWSHELF);
+                    else if (Math.Abs(dcGain - 1.0) < 0.03 && Math.Abs(nyqGain - 1.0) >= 0.02)
+                        _type.SetValue(Type.BIQUAD_HIGHSHELF);
+                }
+
                 Update(_b0, _b1, _b2, _a1, _a2);
+                CheckBorders();
                 return true;
             }
             return false;
