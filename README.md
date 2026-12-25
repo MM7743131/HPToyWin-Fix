@@ -60,6 +60,11 @@ PowerDAC V2.1 runs internal DSP at **96 kHz** with up to **7 PEQ bands**.
 
 ---
 
+## Disclaimer / 免責事項
+
+- This is an unofficial, community-developed modification of [aoneb/HPToyWin](https://github.com) and is not affiliated with or endorsed by E1DA. Use at your own risk.
+- 本ソフトウェアは [aoneb/HPToyWin](https://github.com) をベースとした非公式の改造版であり、E1DA 公式とは一切関係ありません。ご使用は自己責任でお願いいたします。
+- 
 ## Credits / クレジット
 
 * Original Project: [aoneb/HPToyWin](https://github.com/aoneb/HPToyWin)
