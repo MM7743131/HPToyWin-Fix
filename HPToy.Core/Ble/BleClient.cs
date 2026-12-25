@@ -1213,6 +1213,7 @@ public sealed class BleClient : IBleTransport
 
     private static bool IsDisposedBleError(Exception ex) =>
         ex is ObjectDisposedException
+        || ex is OperationCanceledException
         || ex.Message.Contains("disposed", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsCrossThreadBleError(Exception ex) =>
@@ -1513,7 +1514,6 @@ public sealed class BleClient : IBleTransport
             RaiseWriteCompleted();
         }
     }
-
     private void AbortTransfer(string message)
     {
         _inFlight = null;
@@ -1640,6 +1640,7 @@ public sealed class BleClient : IBleTransport
                 {
                     EmitLog($"Connected. Device checksum=0x{checksum:X4}, App=0x{checksum:X4}");
                     dev.SetAckDeviceChecksum(checksum);
+                    ScheduleAfterBleIdle(() => dev.GetActivePreset().MasterVolume.SendToPeripheral(false));
                 }
                 else
                 {
@@ -1647,14 +1648,15 @@ public sealed class BleClient : IBleTransport
                     EmitLog($"Connected. Device checksum=0x{checksum:X4}, App=0x{appChecksum:X4}");
 
                     if (appChecksum == checksum)
-                        dev.SetAckDeviceChecksum(checksum);
-                    else if (dev.GetActiveKeyPreset().Equals("No processing", StringComparison.Ordinal))
                     {
-                        EmitLog($"Connected. Device checksum=0x{checksum:X4}, writing No processing...");
-                        PushActivePresetToDevice(dev);
+                        dev.SetAckDeviceChecksum(checksum);
+                        ScheduleAfterBleIdle(() => dev.GetActivePreset().MasterVolume.SendToPeripheral(false));
                     }
                     else
-                        RaisePresetChecksumMismatch(checksum, appChecksum);
+                    {
+                        EmitLog($"Connected. Device checksum=0x{checksum:X4}, syncing active preset...");
+                        PushActivePresetToDevice(dev);
+                    }
                 }
                 break;
         }
